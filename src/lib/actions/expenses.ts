@@ -1,10 +1,11 @@
 "use server";
 
 import { z } from "zod";
-import { db, expenses, expenseSplits, groupMembers, activities } from "@/lib/db";
+import { db, expenses, expenseSplits, groupMembers, activities, users, groups } from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { sendEmail, getExpenseNotificationHtml, APP_URL } from "@/lib/email";
 
 const createExpenseSchema = z.object({
   groupId: z.string().uuid(),
@@ -119,6 +120,44 @@ export async function createExpense(data: z.infer<typeof createExpenseSchema>): 
       currency,
     }),
   });
+
+  // Send email notifications to members who owe money (excluding the payer)
+  const memberIds = calculatedSplits
+    .filter((s) => s.userId !== paidBy)
+    .map((s) => s.userId);
+
+  if (memberIds.length > 0) {
+    // Get payer info and group info
+    const [payerInfo, groupInfo, membersToNotify] = await Promise.all([
+      db.query.users.findFirst({ where: eq(users.id, paidBy) }),
+      db.query.groups.findFirst({ where: eq(groups.id, groupId) }),
+      db.query.users.findMany({ where: inArray(users.id, memberIds) }),
+    ]);
+
+    if (payerInfo && groupInfo) {
+      const groupLink = `${APP_URL}/groups/${groupId}`;
+
+      // Send emails in parallel (don't await, fire and forget)
+      for (const member of membersToNotify) {
+        const memberSplit = calculatedSplits.find((s) => s.userId === member.id);
+        if (memberSplit) {
+          sendEmail({
+            to: member.email,
+            subject: `New expense in ${groupInfo.name}: ${description}`,
+            html: getExpenseNotificationHtml({
+              payerName: payerInfo.name,
+              groupName: groupInfo.name,
+              description,
+              amount: amount.toFixed(2),
+              currency,
+              yourShare: memberSplit.amount.toFixed(2),
+              groupLink,
+            }),
+          }).catch(console.error);
+        }
+      }
+    }
+  }
 
   revalidatePath(`/groups/${groupId}`);
   return { success: true };

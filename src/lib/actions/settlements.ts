@@ -1,10 +1,11 @@
 "use server";
 
 import { z } from "zod";
-import { db, settlements, groupMembers, activities } from "@/lib/db";
+import { db, settlements, groupMembers, activities, users, groups } from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
 import { eq, and } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { sendEmail, getSettlementNotificationHtml, APP_URL } from "@/lib/email";
 
 const createSettlementSchema = z.object({
   groupId: z.string().uuid(),
@@ -77,6 +78,49 @@ export async function createSettlement(
       currency,
     }),
   });
+
+  // Send email notifications to both payer and payee
+  const [payerInfo, payeeInfo, groupInfo] = await Promise.all([
+    db.query.users.findFirst({ where: eq(users.id, payerId) }),
+    db.query.users.findFirst({ where: eq(users.id, payeeId) }),
+    db.query.groups.findFirst({ where: eq(groups.id, groupId) }),
+  ]);
+
+  if (payerInfo && payeeInfo && groupInfo) {
+    const groupLink = `${APP_URL}/groups/${groupId}`;
+
+    // Notify payee (they received money)
+    sendEmail({
+      to: payeeInfo.email,
+      subject: `${payerInfo.name} paid you ${currency} ${amount.toFixed(2)} in ${groupInfo.name}`,
+      html: getSettlementNotificationHtml({
+        payerName: payerInfo.name,
+        payeeName: payeeInfo.name,
+        groupName: groupInfo.name,
+        amount: amount.toFixed(2),
+        currency,
+        isYouPayer: false,
+        groupLink,
+      }),
+    }).catch(console.error);
+
+    // Notify payer (confirmation of payment)
+    if (payerId !== user.id) {
+      sendEmail({
+        to: payerInfo.email,
+        subject: `Payment recorded: ${currency} ${amount.toFixed(2)} to ${payeeInfo.name}`,
+        html: getSettlementNotificationHtml({
+          payerName: payerInfo.name,
+          payeeName: payeeInfo.name,
+          groupName: groupInfo.name,
+          amount: amount.toFixed(2),
+          currency,
+          isYouPayer: true,
+          groupLink,
+        }),
+      }).catch(console.error);
+    }
+  }
 
   revalidatePath(`/groups/${groupId}`);
   return { success: true };

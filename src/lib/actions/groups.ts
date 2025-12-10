@@ -7,6 +7,12 @@ import { generateInviteToken } from "@/lib/utils";
 import { eq, and, desc } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import {
+  sendEmail,
+  getInvitationEmailHtml,
+  getInvitationEmailText,
+  APP_URL,
+} from "@/lib/email";
 
 const createGroupSchema = z.object({
   name: z.string().min(1, "Group name is required").max(255),
@@ -239,6 +245,15 @@ export async function inviteMember(
     return { error: "An invitation has already been sent to this email" };
   }
 
+  // Get group info for email
+  const group = await db.query.groups.findFirst({
+    where: eq(groups.id, groupId),
+  });
+
+  if (!group) {
+    return { error: "Group not found" };
+  }
+
   // Create invitation
   const token = generateInviteToken();
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
@@ -249,6 +264,23 @@ export async function inviteMember(
     invitedBy: user.id,
     token,
     expiresAt,
+  });
+
+  // Send invitation email
+  const inviteLink = `${APP_URL}/invite/${token}`;
+  await sendEmail({
+    to: email.toLowerCase(),
+    subject: `${user.name} invited you to join ${group.name} on Splitwise`,
+    html: getInvitationEmailHtml({
+      inviterName: user.name,
+      groupName: group.name,
+      inviteLink,
+    }),
+    text: getInvitationEmailText({
+      inviterName: user.name,
+      groupName: group.name,
+      inviteLink,
+    }),
   });
 
   revalidatePath(`/groups/${groupId}`);
